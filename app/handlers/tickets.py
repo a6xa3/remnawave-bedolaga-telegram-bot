@@ -128,7 +128,7 @@ async def handle_ticket_title_input(message: types.Message, state: FSMContext, d
     prompt_message_id = data_prompt.get('prompt_message_id')
     # Удалим сообщение пользователя через 2 секунды, чтобы не засорять чат
     asyncio.create_task(_try_delete_message_later(message.bot, message.chat.id, message.message_id, 2.0))
-    if len(title) < 5:
+    if len(title) < 1:
         texts = get_texts(db_user.language)
         text_val = texts.t('TICKET_TITLE_TOO_SHORT')
         await _edit_or_send(message, prompt_chat_id, prompt_message_id, text_val, db_user.language)
@@ -253,7 +253,7 @@ async def handle_ticket_message_input(
     for part in album or [message]:
         asyncio.create_task(_try_delete_message_later(message.bot, part.chat.id, part.message_id, 2.0))
     # Вложение может описывать проблему без текстовой подписи.
-    if len(message_text) < 10 and not media_file_id:
+    if len(message_text) < 1 and not media_file_id:
         texts = get_texts(db_user.language)
         data_prompt = await state.get_data()
         prompt_chat_id = data_prompt.get('prompt_chat_id')
@@ -722,7 +722,7 @@ async def handle_ticket_reply(
     media_type, media_file_id, media_caption = primary_ticket_media(media_items)
     gallery = media_items if len(media_items) > 1 else None
 
-    if len(reply_text) < 5 and not media_file_id:
+    if len(reply_text) < 1 and not media_file_id:
         texts = get_texts(db_user.language)
         await message.answer(texts.t('TICKET_REPLY_TOO_SHORT'))
         return
