@@ -131,7 +131,7 @@ async def handle_ticket_title_input(message: types.Message, state: FSMContext, d
     prompt_message_id = data_prompt.get('prompt_message_id')
     # Удалим сообщение пользователя через 2 секунды, чтобы не засорять чат
     asyncio.create_task(_try_delete_message_later(message.bot, message.chat.id, message.message_id, 2.0))
-    if len(title) < 5:
+    if len(title) < 1:
         texts = get_texts(db_user.language)
         text_val = texts.t(
             'TICKET_TITLE_TOO_SHORT', 'Заголовок должен содержать минимум 5 символов. Попробуйте еще раз:'
@@ -268,7 +268,7 @@ async def handle_ticket_message_input(message: types.Message, state: FSMContext,
     # Удалим сообщение пользователя через 2 секунды
     asyncio.create_task(_try_delete_message_later(message.bot, message.chat.id, message.message_id, 2.0))
     # Вложение может описывать проблему без текстовой подписи.
-    if len(message_text) < 10 and not media_file_id:
+    if len(message_text) < 1 and not media_file_id:
         texts = get_texts(db_user.language)
         data_prompt = await state.get_data()
         prompt_chat_id = data_prompt.get('prompt_chat_id')
@@ -793,7 +793,7 @@ async def handle_ticket_reply(message: types.Message, state: FSMContext, db_user
         media_file_id = message.video.file_id
         media_caption = message.caption
 
-    if len(reply_text) < 5 and not media_file_id:
+    if len(reply_text) < 1 and not media_file_id:
         texts = get_texts(db_user.language)
         await message.answer(
             texts.t('TICKET_REPLY_TOO_SHORT', 'Ответ должен содержать минимум 5 символов. Попробуйте еще раз:')
