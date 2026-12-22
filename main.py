@@ -639,6 +639,7 @@ async def main():
                 settings.is_cryptobot_enabled(),
                 settings.is_mulenpay_enabled(),
                 settings.is_yookassa_enabled(),
+                settings.is_rollypay_enabled(),
                 settings.is_pal24_enabled(),
                 settings.is_wata_enabled(),
                 settings.is_heleket_enabled(),
