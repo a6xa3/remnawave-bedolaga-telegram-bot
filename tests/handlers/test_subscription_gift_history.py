@@ -159,18 +159,32 @@ def _make_gift_history_item(
 class TestGiftMenuVisibilityAndEmptyHistory:
     """Test persistent subscription-menu entry and in-section sales gating (Step 1)."""
 
+    @pytest.mark.parametrize('enabled,history,shown', [(True, False, True), (False, True, True), (False, False, False)])
     @pytest.mark.asyncio
-    async def test_single_tariff_menu_always_shows_gift_entry(self, mock_callback, mock_db_user, mock_db, monkeypatch):
+    async def test_single_tariff_menu_shows_gift_entry_only_when_useful(
+        self, mock_callback, mock_db_user, mock_db, monkeypatch, enabled, history, shown
+    ):
         mock_db_user.subscription = None
+        monkeypatch.setattr('app.handlers.subscription.purchase.is_gift_enabled', AsyncMock(return_value=enabled))
+        monkeypatch.setattr('app.handlers.subscription.purchase.has_sender_gifts', AsyncMock(return_value=history))
         monkeypatch.setattr(Settings, 'is_multi_tariff_enabled', lambda self: False)
         await show_subscription_info(mock_callback, mock_db_user, mock_db)
         assert mock_callback.message.edit_text.called
         _, kwargs = mock_callback.message.edit_text.call_args
         reply_markup = kwargs.get('reply_markup')
-        assert 'subscription_gift' in _callbacks(reply_markup)
+        assert ('subscription_gift' in _callbacks(reply_markup)) is shown
 
+    @pytest.mark.parametrize('enabled,history,shown', [(True, False, True), (False, True, True), (False, False, False)])
     @pytest.mark.asyncio
-    async def test_multi_tariff_menu_always_shows_gift_entry(self, mock_callback, mock_db_user, mock_db, monkeypatch):
+    async def test_multi_tariff_menu_shows_gift_entry_only_when_useful(
+        self, mock_callback, mock_db_user, mock_db, monkeypatch, enabled, history, shown
+    ):
+        monkeypatch.setattr(
+            'app.handlers.subscription.my_subscriptions.is_gift_enabled', AsyncMock(return_value=enabled)
+        )
+        monkeypatch.setattr(
+            'app.handlers.subscription.my_subscriptions.has_sender_gifts', AsyncMock(return_value=history)
+        )
         monkeypatch.setattr(Settings, 'is_multi_tariff_enabled', lambda self: True)
         with patch(
             'app.handlers.subscription.my_subscriptions.get_all_subscriptions_by_user_id',
@@ -180,7 +194,7 @@ class TestGiftMenuVisibilityAndEmptyHistory:
             assert mock_callback.message.edit_text.called
             _, kwargs = mock_callback.message.edit_text.call_args
             reply_markup = kwargs.get('reply_markup')
-            assert 'subscription_gift' in _callbacks(reply_markup)
+            assert ('subscription_gift' in _callbacks(reply_markup)) is shown
 
     @pytest.mark.asyncio
     async def test_gift_catalog_disabled_sales_with_history_renders_history_only_view(
