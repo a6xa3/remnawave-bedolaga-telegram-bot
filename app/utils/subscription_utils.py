@@ -157,16 +157,12 @@ def resolve_tariff_renewal_device_limit(base_limit: int | None, current_limit: i
 
 
 def resolve_tariff_purchase_device_limit(tariff, subscription: Subscription | None = None) -> int:
-    """Price and provision the same device limit when a paid classic row gets its first tariff."""
+    """Price and provision the same device limit; only a renewal of the same tariff keeps extra devices."""
     base = tariff.device_limit
     if subscription is not None and subscription.tariff_id == tariff.id:
         return resolve_tariff_renewal_device_limit(base, subscription.device_limit)
-    if base == 0:
-        return 0
-    if subscription is not None and subscription.tariff_id is None and not subscription.is_trial:
-        limit = max(base or 1, subscription.device_limit or 0)
-        maximum = tariff.max_device_limit or (settings.MAX_DEVICES_LIMIT if settings.MAX_DEVICES_LIMIT > 0 else None)
-        return min(limit, maximum) if maximum else limit
+    # An old subscription without a tariff buys the tariff as advertised, as in 4.0.0:
+    # its price and its devices. Upstream charged for every device carried over.
     return base if base is not None else 1
 
 
