@@ -5583,6 +5583,7 @@ async def confirm_instant_switch(
         pass
 
     paid = False
+    charged, charged_days, charge_text = 0, remaining_days, f'Переключение на тариф {new_tariff.name}'
     try:
         # Списываем баланс если это upgrade
         # upgrade_cost includes both group + offer discounts from PricingEngine
@@ -5591,7 +5592,7 @@ async def confirm_instant_switch(
                 db,
                 db_user,
                 upgrade_cost,
-                f'Переключение на тариф {new_tariff.name}',
+                charge_text,
                 consume_promo_offer=consume_promo,
                 mark_as_paid_subscription=True,
                 commit=False,  # деньги и новый тариф — одной транзакцией, иначе блокировка снимается раньше срока
@@ -5604,9 +5605,42 @@ async def confirm_instant_switch(
                 except Exception:
                     pass
                 return
+            charged = upgrade_cost
 
         # Проверяем, суточный ли новый тариф
         is_new_daily = getattr(new_tariff, 'is_daily', False)
+        if is_new_daily:
+            # Apply group + promo-offer discounts via PricingEngine (single source of truth)
+            daily_pricing = await pricing_engine.calculate_tariff_purchase_price(
+                new_tariff,
+                period_days=1,
+                device_limit=new_tariff.device_limit,
+                user=db_user,
+            )
+            daily_price = daily_pricing.final_total
+
+            # Списываем первый день если ещё не списано (upgrade_cost был 0).
+            # До правки подписки: списание перечитывает её из базы и потеряло бы новый тариф.
+            if upgrade_cost == 0 and 0 < daily_price <= user_balance:
+                charge_text = f'Переключение на суточный тариф {new_tariff.name} (первый день)'
+                success = await subtract_user_balance(
+                    db,
+                    db_user,
+                    daily_price,
+                    charge_text,
+                    consume_promo_offer=daily_pricing.breakdown.get('offer_discount_pct', 0) > 0,
+                    mark_as_paid_subscription=True,
+                    commit=False,
+                )
+                if not success:
+                    try:
+                        await callback.message.edit_text(
+                            texts.t('TARIFF_PURCHASE_INSUFFICIENT_FUNDS', '❌ Недостаточно средств')
+                        )
+                    except Exception:
+                        pass
+                    return
+                charged, charged_days = daily_price, 1
 
         # Обновляем подписку с новыми параметрами тарифа
         # Сбрасываем лимит устройств на базу нового тарифа (докупленные не переносятся)
@@ -5642,59 +5676,6 @@ async def confirm_instant_switch(
 
         if is_new_daily:
             # Для суточного тарифа - сбрасываем на 1 день и настраиваем суточные параметры
-            # Apply group + promo-offer discounts via PricingEngine (single source of truth)
-            daily_pricing = await pricing_engine.calculate_tariff_purchase_price(
-                new_tariff,
-                period_days=1,
-                device_limit=new_tariff.device_limit,
-                user=db_user,
-            )
-            daily_price = daily_pricing.final_total
-            consume_promo_for_daily = daily_pricing.breakdown.get('offer_discount_pct', 0) > 0
-
-            # Списываем первый день если ещё не списано (upgrade_cost был 0)
-            if upgrade_cost == 0 and daily_price > 0:
-                if user_balance >= daily_price:
-                    success = await subtract_user_balance(
-                        db,
-                        db_user,
-                        daily_price,
-                        f'Переключение на суточный тариф {new_tariff.name} (первый день)',
-                        consume_promo_offer=consume_promo_for_daily,
-                        mark_as_paid_subscription=True,
-                    )
-                    if not success:
-                        try:
-                            await callback.message.edit_text(
-                                texts.t('TARIFF_PURCHASE_INSUFFICIENT_FUNDS', '❌ Недостаточно средств')
-                            )
-                        except Exception:
-                            pass
-                        return
-                    await create_transaction(
-                        db,
-                        user_id=db_user.id,
-                        type=TransactionType.SUBSCRIPTION_PAYMENT,
-                        amount_kopeks=daily_price,
-                        description=f'Переключение на суточный тариф {new_tariff.name} (первый день)',
-                    )
-
-                    # Уведомление админу о списании за первый день суточного тарифа
-                    try:
-                        admin_notification_service = AdminNotificationService(callback.bot)
-                        await admin_notification_service.send_subscription_purchase_notification(
-                            db,
-                            db_user,
-                            subscription,
-                            None,
-                            1,
-                            was_trial_conversion=False,
-                            amount_kopeks=daily_price,
-                            purchase_type='tariff_switch',
-                        )
-                    except Exception as e:
-                        logger.error('Ошибка отправки уведомления админу', error=e)
-
             subscription.end_date = datetime.now(UTC) + timedelta(days=1)
             subscription.pending_panel_expire_at = subscription.end_date
             subscription.is_trial = False
@@ -5772,13 +5753,13 @@ async def confirm_instant_switch(
                 logger.error('Ошибка сброса устройств при переключении тарифа', error=e)
 
         # Создаем транзакцию если была оплата
-        if is_upgrade and upgrade_cost > 0:
+        if charged:
             await create_transaction(
                 db,
                 user_id=db_user.id,
                 type=TransactionType.SUBSCRIPTION_PAYMENT,
-                amount_kopeks=upgrade_cost,
-                description=f'Переключение на тариф {new_tariff.name}',
+                amount_kopeks=charged,
+                description=charge_text,
             )
 
             # Отправляем уведомление админу
@@ -5789,9 +5770,9 @@ async def confirm_instant_switch(
                     db_user,
                     subscription,
                     None,
-                    remaining_days,
+                    charged_days,
                     was_trial_conversion=False,
-                    amount_kopeks=upgrade_cost,
+                    amount_kopeks=charged,
                     purchase_type='tariff_switch',
                 )
             except Exception as e:

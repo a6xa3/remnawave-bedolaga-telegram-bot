@@ -336,6 +336,22 @@ async def test_second_press_during_the_first_is_not_charged(postgres_database, m
         }[flow]
 
 
+@pytest.mark.parametrize('together', [False, True])
+@pytest.mark.parametrize('counted', [False, True])
+async def test_switch_between_daily_tariffs_is_charged_once(postgres_database, monkeypatch, counted, together):
+    async with _shop(postgres_database, monkeypatch) as shop:
+        if counted:
+            await shop.press(traffic.add_traffic, 'add_traffic_10_100')
+        for tariff in await shop.c.db.scalars(select(Tariff).where(Tariff.id.in_((1, 2)))):
+            tariff.is_daily, tariff.daily_price_kopeks = True, 1000
+        await shop.c.db.commit()
+        paid = (await shop.state()).payments
+        presses = await shop.twice(telegram.confirm_instant_switch, 'instant_sw_confirm:2', together)
+        assert sorted(map(_refused, presses)) == [False, True]
+        after = await shop.state()
+        assert (after.tariff, after.gb, after.payments) == (2, 200, paid + 1)
+
+
 @pytest.mark.parametrize('mode', ['add_traffic', 'extend'])
 async def test_direct_traffic_purchase_drops_only_the_postponed_one(postgres_database, monkeypatch, mode):
     cart = {'cart_mode': mode, 'subscription_id': 10, 'traffic_gb': 10, 'price_kopeks': 5000}
