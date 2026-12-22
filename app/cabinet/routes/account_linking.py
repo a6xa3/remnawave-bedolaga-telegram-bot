@@ -724,6 +724,104 @@ async def link_telegram(
     return LinkCallbackResponse(success=True, message='linked')
 
 
+class LinkTelegramDeepLinkRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=128, description='Web auth deep link token')
+
+
+@router.post('/link/telegram/deeplink', response_model=LinkCallbackResponse)
+async def link_telegram_deeplink(
+    request: LinkTelegramDeepLinkRequest,
+    raw_request: Request,
+    user: User = Depends(get_current_cabinet_user),
+    db: AsyncSession = Depends(get_cabinet_db),
+) -> LinkCallbackResponse:
+    """Link Telegram to the current account via bot deep link confirmation.
+
+    Companion to POST /cabinet/auth/deeplink/request: the frontend sends the user
+    to t.me/{bot}?start=webauth_{token}, the bot marks the token as linked, and
+    this endpoint attaches that telegram_id to the JWT-authenticated account
+    instead of issuing a new session. Used where the Login Widget is unreachable.
+    """
+    from app.services.web_auth_service import consume_web_auth_token, poll_web_auth_token
+
+    client_ip = get_client_ip(raw_request)
+    if await RateLimitCache.is_ip_rate_limited(
+        client_ip, 'link_telegram_deeplink', limit=60, window=60, fail_closed=True
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail='Too many requests',
+            headers={'Retry-After': '60'},
+        )
+
+    if user.telegram_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail='Telegram is already linked to your account',
+        )
+
+    data = await poll_web_auth_token(request.token)
+    if data is None:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail='Token expired or not found')
+    if data.get('status') == 'pending':
+        raise HTTPException(status_code=status.HTTP_202_ACCEPTED, detail='Waiting for confirmation')
+    if data.get('status') != 'linked':
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail='Invalid token state')
+
+    consumed = await consume_web_auth_token(request.token)
+    if not consumed:
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail='Token already consumed')
+
+    try:
+        telegram_id = int(consumed.get('telegram_id') or 0)
+    except (TypeError, ValueError):
+        telegram_id = 0
+    if not telegram_id:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail='Invalid token data',
+        )
+
+    existing_user = await get_user_by_telegram_id(db, telegram_id)
+    if existing_user and existing_user.id != user.id:
+        logger.info(
+            'Telegram deep link conflict: telegram_id already linked to another user',
+            telegram_id=telegram_id,
+            current_user_id=user.id,
+            existing_user_id=existing_user.id,
+        )
+        merge_token = await create_merge_token(
+            primary_user_id=user.id,
+            secondary_user_id=existing_user.id,
+            provider='telegram',
+            provider_id=str(telegram_id),
+        )
+        return LinkCallbackResponse(success=False, merge_required=True, merge_token=merge_token)
+
+    user.telegram_id = telegram_id
+    user.updated_at = datetime.now(UTC)
+
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail='This Telegram account was just linked to another user',
+        ) from exc
+
+    logger.info('Telegram linked to account via deep link', telegram_id=telegram_id, user_id=user.id)
+
+    try:
+        from app.services.remnawave_resync_service import resync_user_subscriptions_with_panel
+
+        await resync_user_subscriptions_with_panel(db, user)
+    except Exception as resync_error:
+        logger.error('Post-TG-link resync failed (non-fatal)', user_id=user.id, error=resync_error)
+
+    return LinkCallbackResponse(success=True, message='linked')
+
+
 # ---------------------------------------------------------------------------
 # Server-side OAuth linking callback (NO JWT required — auth via state token)
 # Used by Telegram Mini App where OAuth must open in external browser.
