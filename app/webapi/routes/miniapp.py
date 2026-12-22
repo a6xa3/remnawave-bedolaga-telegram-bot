@@ -7273,8 +7273,11 @@ async def switch_tariff_endpoint(
     try:
         async with asyncio.timeout(REMNAWAVE_SYNC_TIMEOUT):
             subscription, accounting_panel = await prepare_user_tariff_switch(db, subscription)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
         # The panel did not answer, and nothing has been charged yet.
+        logger.warning('Смена тарифа отклонена до оплаты: панель не ответила', error=error)
         await db.rollback()
         raise HTTPException(
             status_code=409,

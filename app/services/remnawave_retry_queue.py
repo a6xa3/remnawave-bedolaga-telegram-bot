@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
 import structlog
 from sqlalchemy import inspect, select
+from sqlalchemy.exc import InvalidRequestError
 
 from app.config import settings
 from app.database.database import AsyncSessionLocal
@@ -246,16 +248,17 @@ async def finish_paid_sync(db, synced, subscription, user, *, reset_traffic=Fals
     """
     if synced is None:
         await db.rollback()
+        await db.refresh(subscription)
+        await db.refresh(user)
+        panel_id = subscription.remnawave_id if settings.is_multi_tariff_enabled() else user.remnawave_id
+        remnawave_retry_queue.enqueue(
+            subscription_id=subscription.id,
+            user_id=user.id,
+            action='update' if panel_id else 'create',
+            reset_traffic=reset_traffic,
+            reset_reason=reset_reason,
+        )
     for row in list(db):
         if inspect(row).expired:
-            await db.refresh(row)
-    if synced is not None:
-        return
-    panel_id = subscription.remnawave_id if settings.is_multi_tariff_enabled() else user.remnawave_id
-    remnawave_retry_queue.enqueue(
-        subscription_id=subscription.id,
-        user_id=user.id,
-        action='update' if panel_id else 'create',
-        reset_traffic=reset_traffic,
-        reset_reason=reset_reason,
-    )
+            with suppress(InvalidRequestError):  # строку успели удалить параллельно
+                await db.refresh(row)
