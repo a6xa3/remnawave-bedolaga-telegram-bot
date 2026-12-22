@@ -169,11 +169,14 @@ class TestSubscriptionGiftEntryVisibility:
         assert 'subscription_gift' not in callbacks
         assert 'back_to_menu' in callbacks
 
+    @pytest.mark.parametrize('enabled,history,shown', [(True, False, True), (False, True, True), (False, False, False)])
     @pytest.mark.asyncio
-    async def test_show_subscription_info_no_sub_keeps_gift_entry_reachable(
-        self, mock_callback, mock_db_user, mock_db, monkeypatch
+    async def test_show_subscription_info_no_sub_shows_gift_entry_only_when_useful(
+        self, mock_callback, mock_db_user, mock_db, monkeypatch, enabled, history, shown
     ):
         mock_db_user.subscription = None
+        monkeypatch.setattr('app.handlers.subscription.purchase.is_gift_enabled', AsyncMock(return_value=enabled))
+        monkeypatch.setattr('app.handlers.subscription.purchase.has_sender_gifts', AsyncMock(return_value=history))
         monkeypatch.setattr(Settings, 'is_multi_tariff_enabled', lambda self: False)
         await show_subscription_info(mock_callback, mock_db_user, mock_db)
 
@@ -181,7 +184,7 @@ class TestSubscriptionGiftEntryVisibility:
         _, kwargs = mock_callback.message.edit_text.call_args
         reply_markup = kwargs.get('reply_markup')
         assert reply_markup is not None
-        assert 'subscription_gift' in _callbacks(reply_markup)
+        assert ('subscription_gift' in _callbacks(reply_markup)) is shown
 
     def test_multi_mode_build_subscriptions_keyboard_gift_enabled(self):
         subs = [SimpleNamespace(id=10, tariff=SimpleNamespace(name='Basic'), tariff_id=10, is_trial=False)]
@@ -200,10 +203,17 @@ class TestSubscriptionGiftEntryVisibility:
         assert 'sm:10' in callbacks
         assert 'menu_buy' in callbacks
 
+    @pytest.mark.parametrize('enabled,history,shown', [(True, False, True), (False, True, True), (False, False, False)])
     @pytest.mark.asyncio
-    async def test_show_my_subscriptions_empty_keeps_gift_entry_reachable(
-        self, mock_callback, mock_db_user, mock_db, monkeypatch
+    async def test_show_my_subscriptions_empty_shows_gift_entry_only_when_useful(
+        self, mock_callback, mock_db_user, mock_db, monkeypatch, enabled, history, shown
     ):
+        monkeypatch.setattr(
+            'app.handlers.subscription.my_subscriptions.is_gift_enabled', AsyncMock(return_value=enabled)
+        )
+        monkeypatch.setattr(
+            'app.handlers.subscription.my_subscriptions.has_sender_gifts', AsyncMock(return_value=history)
+        )
         monkeypatch.setattr(Settings, 'is_multi_tariff_enabled', lambda self: True)
         with patch(
             'app.handlers.subscription.my_subscriptions.get_all_subscriptions_by_user_id',
@@ -215,7 +225,7 @@ class TestSubscriptionGiftEntryVisibility:
             _, kwargs = mock_callback.message.edit_text.call_args
             reply_markup = kwargs.get('reply_markup')
             assert reply_markup is not None
-            assert 'subscription_gift' in _callbacks(reply_markup)
+            assert ('subscription_gift' in _callbacks(reply_markup)) is shown
             assert 'menu_buy' in _callbacks(reply_markup)
 
 
