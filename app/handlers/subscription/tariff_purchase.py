@@ -31,6 +31,7 @@ from app.database.models import PaymentMethod, Tariff, Transaction, TransactionT
 from app.localization.texts import Texts, get_texts
 from app.services.admin_notification_service import AdminNotificationService
 from app.services.panel_sync import should_create_panel_account
+from app.services.remnawave_retry_queue import finish_paid_sync
 from app.services.subscription_service import SubscriptionService
 from app.services.tariff_switch_policy import remaining_days_for_switch, should_reset_used_traffic
 from app.services.user_cart_service import user_cart_service
@@ -104,16 +105,6 @@ async def _resolve_subscription(callback, db_user, db, state=None):
 def _paid_until_stamp(subscription) -> int:
     """Срок, который клиент видел на экране оплаты: после оплаты он другой, и повторное нажатие не списывает снова."""
     return int(subscription.end_date.timestamp())
-
-
-async def _finish_paid_sync(db, synced, retry, *rows):
-    """Отказ панели сервис возвращает как None и откатывает сессию: повтор — за очередью, строки перечитываем."""
-    if synced is None:
-        from app.services.remnawave_retry_queue import remnawave_retry_queue
-
-        remnawave_retry_queue.enqueue(**retry)
-    for row in rows:
-        await db.refresh(row)
 
 
 async def _resolve_switch_subscription(callback, db_user, db, state=None):
@@ -3312,7 +3303,7 @@ async def confirm_tariff_extend(
             'reset_traffic': settings.RESET_TRAFFIC_ON_PAYMENT or was_trial,
             'reset_reason': 'конвертация триала' if was_trial else 'продление тарифа',
         }
-        retry, synced = {'subscription_id': subscription.id, 'user_id': db_user.id, **sync}, None
+        synced = None
         try:
             subscription_service = SubscriptionService()
             _should_create = await should_create_panel_account(db, subscription, db_user)
@@ -3324,7 +3315,7 @@ async def confirm_tariff_extend(
         except Exception as e:
             logger.error('Ошибка обновления Remnawave', error=e)
 
-        await _finish_paid_sync(db, synced, retry, db_user, subscription, tariff)
+        await finish_paid_sync(db, synced, subscription, db_user, **sync)
 
         # Отправляем уведомление админу
         try:
@@ -4193,7 +4184,7 @@ async def confirm_tariff_switch(
 
         # Обновляем пользователя в Remnawave
         sync = {'reset_traffic': should_reset_used_traffic(final_price), 'reset_reason': 'переключение тарифа'}
-        retry, synced = {'subscription_id': subscription.id, 'user_id': db_user.id, **sync}, None
+        synced = None
         try:
             subscription_service = SubscriptionService()
             _should_create = await should_create_panel_account(db, subscription, db_user)
@@ -4205,7 +4196,7 @@ async def confirm_tariff_switch(
         except Exception as e:
             logger.error('Ошибка обновления Remnawave при переключении тарифа', error=e)
 
-        await _finish_paid_sync(db, synced, retry, db_user, subscription, tariff)
+        await finish_paid_sync(db, synced, subscription, db_user, **sync)
 
         # Гарантированный сброс устройств при смене тарифа
         await db.refresh(db_user)
@@ -5732,7 +5723,7 @@ async def confirm_instant_switch(
 
         # Обновляем пользователя в Remnawave (сброс трафика по админ-настройке)
         sync = {'reset_traffic': reset_used_traffic, 'reset_reason': 'мгновенное переключение тарифа'}
-        retry, synced = {'subscription_id': subscription.id, 'user_id': db_user.id, **sync}, None
+        synced = None
         try:
             subscription_service = SubscriptionService()
             _should_create = await should_create_panel_account(db, subscription, db_user)
@@ -5744,7 +5735,7 @@ async def confirm_instant_switch(
         except Exception as e:
             logger.error('Ошибка обновления Remnawave при мгновенном переключении', error=e)
 
-        await _finish_paid_sync(db, synced, retry, db_user, subscription, new_tariff)
+        await finish_paid_sync(db, synced, subscription, db_user, **sync)
 
         # Гарантированный сброс устройств при смене тарифа
         _reset_panel_id_instant = (
