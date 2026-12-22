@@ -159,8 +159,9 @@ def resolve_tariff_renewal_device_limit(base_limit: int | None, current_limit: i
 def resolve_tariff_purchase_device_limit(tariff, subscription: Subscription | None = None) -> int:
     """Лимит устройств, за который платят и который получают при покупке ``tariff``.
 
-    У живой подписки с другим тарифом (или без него) переходят только докупленные
-    устройства, поэтому связь ``subscription.tariff`` должна быть загружена.
+    У живой подписки с другим тарифом переходят только докупленные устройства, поэтому
+    связь ``subscription.tariff`` должна быть загружена. Подписка без тарифа покупает тариф
+    как есть: его устройства по его цене.
     """
     from app.services.tariff_switch_policy import switch_remaining_days
 
@@ -172,14 +173,14 @@ def resolve_tariff_purchase_device_limit(tariff, subscription: Subscription | No
     if (
         subscription is not None
         and not subscription.is_trial
+        and subscription.tariff_id is not None
         # Истёкшая подписка с другим тарифом — покупка заново: переносить и оплачивать нечего.
-        and (subscription.tariff_id is None or switch_remaining_days(subscription) > 0)
+        and switch_remaining_days(subscription) > 0
     ):
         from app.database.crud.subscription import calc_device_limit_on_tariff_switch
         from app.services.pricing_engine import PricingEngine
 
-        source = subscription.tariff if subscription.tariff_id is not None else None
-        purchased = PricingEngine.extra_devices(source, subscription.device_limit)
+        purchased = PricingEngine.extra_devices(subscription.tariff, subscription.device_limit)
         return calc_device_limit_on_tariff_switch(subscription.device_limit, purchased, base, tariff.max_device_limit)
     return base if base is not None else 1
 
