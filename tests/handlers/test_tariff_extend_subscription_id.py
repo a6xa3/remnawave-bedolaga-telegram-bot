@@ -23,9 +23,11 @@ def _callbacks(keyboard) -> list[str]:
 
 
 def test_confirm_keyboard_puts_subscription_id_first_period_last():
-    kb = get_tariff_extend_confirm_keyboard(subscription_id=22, tariff_id=2, period=30, language='ru')
+    kb = get_tariff_extend_confirm_keyboard(
+        subscription_id=22, tariff_id=2, period=30, language='ru', paid_until=1800000000
+    )
     cbs = _callbacks(kb)
-    assert 'tariff_ext_confirm:22:2:30' in cbs
+    assert 'tariff_ext_confirm:22:2:30:1800000000' in cbs
 
     # The renewal callback must parse to (sub_id=22, tariff_id=2, period=30) —
     # the OLD format 'tariff_ext_confirm:2:30' made parts[-1]=30 look like a sub_id.

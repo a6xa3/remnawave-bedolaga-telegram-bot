@@ -28,6 +28,14 @@ logger = structlog.get_logger(__name__)
 TRAFFIC_PRICES = get_traffic_prices()
 
 
+async def answer_saved(callback, texts) -> None:
+    """Экран не показался, но деньги и подписка уже сохранены: «ошибка» здесь звала бы платить снова."""
+    try:
+        await callback.message.answer(texts.t('SUBSCRIPTION_CHANGE_SAVED'))
+    except Exception as error:
+        logger.warning('Не удалось сообщить клиенту об оплаченной покупке', error=error)
+
+
 async def resolve_subscription_from_context(
     callback,
     db_user: User,
