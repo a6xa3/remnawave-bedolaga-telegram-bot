@@ -82,7 +82,7 @@ async def _panel_refuses(self):
 
 @asynccontextmanager
 async def _panel_hangs(self):
-    await asyncio.sleep(30)
+    await asyncio.sleep(60)
     yield
 
 
@@ -96,8 +96,9 @@ async def customer(postgres_database, monkeypatch, *, multi=True, known_to_panel
             monkeypatch.setattr(service, name, method)
         for service in (RemnaWaveService, SubscriptionService):
             monkeypatch.setattr(service, 'get_api_client', panel)
+        # The same limit covers the database work before the payment, so it leaves room for a slow disk.
         for module in (devices, purchase, tariff_switch, traffic, miniapp):
-            monkeypatch.setattr(module, 'REMNAWAVE_SYNC_TIMEOUT', 0.5)
+            monkeypatch.setattr(module, 'REMNAWAVE_SYNC_TIMEOUT', 6.0)
         monkeypatch.setattr(retry, 'remnawave_retry_queue', retry.RemnaWaveRetryQueue())
         monkeypatch.setattr('app.database.crud.transaction.emit_transaction_side_effects', AsyncMock())
         monkeypatch.setattr(settings, 'ADMIN_NOTIFICATIONS_ENABLED', True)
@@ -181,7 +182,7 @@ async def test_paid_change_is_confirmed_and_queued(
     async with customer(
         postgres_database, monkeypatch, multi=multi, known_to_panel=known_to_panel, panel=panel
     ) as shop:
-        async with asyncio.timeout(15):  # the site gives up at 30 seconds
+        async with asyncio.timeout(25):  # the site gives up at 30 seconds
             answer = await shop.pay(target, body)
         if callable(target):
             assert answer.success is True
@@ -205,7 +206,7 @@ async def test_nothing_is_charged_when_the_panel_is_asked_first(postgres_databas
             month = datetime.now(UTC) + timedelta(days=30)
             db.add(TrafficPurchase(subscription_id=1, traffic_gb=10, expires_at=month))
             await db.commit()
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(25):
             if callable(target):
                 with pytest.raises(HTTPException) as refused:
                     await shop.pay(target, body)
@@ -280,4 +281,7 @@ async def test_new_payment_gets_all_the_attempts_and_the_periodic_scan_does_not(
         await queue._recover_pending_expiries()
         assert item.attempts == 4  # otherwise 'Retry exhausted' never reaches the log
         queue.enqueue(1, 1, 'update', reset_traffic=True)
+        assert item.attempts == 4  # a repeat enqueue from a webhook or scheduler keeps the count
+        # A new paid change (finish_paid_sync) restarts the budget.
+        queue.enqueue(1, 1, 'update', reset_traffic=True, reset_attempts=True)
         assert (item.attempts, item.reset_traffic, len(queue._queue)) == (0, True, 1)

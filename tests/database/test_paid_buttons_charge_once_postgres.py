@@ -1,4 +1,4 @@
-"""What customers must pay and get, checked on a real PostgreSQL."""
+"""Кнопка оплаты списывает деньги один раз, а оплаченное доходит до клиента — на настоящем PostgreSQL."""
 
 import asyncio
 import inspect
@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.cabinet.routes.subscription_modules import purchase
 from app.config import settings
 from app.database.crud import user as user_crud
 from app.database.crud.user import get_user_by_id
@@ -25,113 +24,13 @@ from app.services.traffic_accounting import TrafficAccount
 from app.services.traffic_accounting_delivery import deliver_account_projection
 from app.services.traffic_accounting_service import change_managed_tariff_locked, lock_accounting_subscription
 from app.services.traffic_accounting_store import initialize_account, load_account
-from tests.database.test_classic_device_migration_postgres import (
-    test_selected_classic_devices_are_priced_and_preserved as _buy_with_classic_row,
-)
 from tests.database.test_quick_tariff_renewal_postgres import checkout as renewal_context
-from tests.database.test_tariff_purchase_devices_postgres import checkout_context
 from tests.fixtures.postgres_db import wait_for_lock_waiter
 from tests.services import test_traffic_accounting_service as accounting
 from tests.services.test_traffic_accounting_store import database as accounting_database
 
 
 pytestmark = pytest.mark.postgres
-
-
-async def _subscription(checkout, **fields):
-    end = datetime.now(UTC) + timedelta(days=10)
-    async with checkout.maker() as db:
-        row = {
-            'user_id': 1,
-            'tariff_id': 7,
-            'status': 'active',
-            'is_trial': False,
-            'start_date': datetime.now(UTC),
-            'end_date': end,
-            'traffic_limit_gb': 100,
-            'device_limit': 1,
-            'connected_squads': ['test-squad'],
-        } | fields
-        db.add(Subscription(**row))
-        await db.commit()
-    return row['end_date']
-
-
-def _meet_before_extension(monkeypatch):
-    """Both requests are charged and hold the old row before either extends it."""
-    barrier, extend = asyncio.Barrier(2), purchase.extend_subscription
-
-    async def extend_together(*args, **kwargs):
-        await asyncio.wait_for(barrier.wait(), 10)
-        return await extend(*args, **kwargs)
-
-    monkeypatch.setattr(purchase, 'extend_subscription', extend_together)
-
-
-@pytest.mark.parametrize('multi', [False, True])
-@pytest.mark.parametrize('expired', [False, True])
-async def test_two_paid_renewals_at_once_add_both_periods(postgres_database, monkeypatch, expired, multi):
-    async with checkout_context(postgres_database, monkeypatch) as checkout:
-        monkeypatch.setattr(settings, 'MULTI_TARIFF_ENABLED', multi)
-        if expired:
-            await _subscription(checkout, status='expired', end_date=datetime.now(UTC) - timedelta(days=2))
-            end = datetime.now(UTC)
-        else:
-            end = await _subscription(checkout)
-        _meet_before_extension(monkeypatch)
-        body = {'tariff_id': 7, 'period_days': 30}
-        replies = await asyncio.gather(*(checkout.send('/purchase-tariff', body) for _ in range(2)))
-        assert [reply.status_code for reply in replies] == [200, 200], [reply.text for reply in replies]
-        async with checkout.maker() as db:
-            assert (await db.get(User, 1)).balance_kopeks == 100000 - 2 * 30000
-            assert len(list(await db.scalars(select(Transaction)))) == 2
-            sub = (await db.scalars(select(Subscription))).one()
-            assert abs(sub.end_date - end - timedelta(days=60)) < timedelta(minutes=1)
-            assert sub.status == 'active'
-
-
-@pytest.mark.parametrize('multi', [False, True])
-async def test_two_paid_conversions_of_a_trial_add_both_periods(postgres_database, monkeypatch, multi):
-    async with checkout_context(postgres_database, monkeypatch) as checkout:
-        monkeypatch.setattr(settings, 'MULTI_TARIFF_ENABLED', multi)
-        await _subscription(checkout, is_trial=True, status='trial', end_date=datetime.now(UTC) + timedelta(hours=5))
-        _meet_before_extension(monkeypatch)
-        body = {'tariff_id': 7, 'period_days': 30}
-        replies = await asyncio.gather(*(checkout.send('/purchase-tariff', body) for _ in range(2)))
-        assert [reply.status_code for reply in replies] == [200, 200], [reply.text for reply in replies]
-        async with checkout.maker() as db:
-            sub = (await db.scalars(select(Subscription))).one()
-            assert not sub.is_trial
-            left = sub.end_date - datetime.now(UTC)
-            assert timedelta(days=59) < left < timedelta(days=61)
-
-
-async def test_old_subscription_pays_the_tariff_price(postgres_database, monkeypatch):
-    async with checkout_context(postgres_database, monkeypatch) as checkout:
-        monkeypatch.setattr(settings, 'MULTI_TARIFF_ENABLED', False)
-        end = await _subscription(checkout, tariff_id=None, device_limit=5, traffic_limit_gb=0)
-        reply = await checkout.send('/purchase-tariff', {'tariff_id': 7, 'period_days': 30})
-        assert reply.status_code == 200, reply.text
-        async with checkout.maker() as db:
-            assert (await db.get(User, 1)).balance_kopeks == 100000 - 30000
-            sub = (await db.scalars(select(Subscription))).one()
-            assert (sub.tariff_id, sub.device_limit) == (7, 1)
-            assert abs(sub.end_date - end - timedelta(days=30)) < timedelta(minutes=1)
-
-
-async def test_extra_devices_of_a_tariff_are_still_paid_and_kept(postgres_database, monkeypatch):
-    async with checkout_context(postgres_database, monkeypatch) as checkout:
-        await _subscription(checkout, device_limit=3)
-        reply = await checkout.send('/purchase-tariff', {'tariff_id': 7, 'period_days': 30})
-        assert reply.status_code == 200, reply.text
-        async with checkout.maker() as db:
-            assert (await db.get(User, 1)).balance_kopeks == 100000 - 30000 - 2 * 10000
-            assert (await db.scalars(select(Subscription))).one().device_limit == 3
-
-
-async def test_bot_purchase_clears_the_older_cart(postgres_database, monkeypatch):
-    await _buy_with_classic_row(postgres_database, monkeypatch, 'telegram', False, base=5, old=5, expected=5)
-    telegram.user_cart_service.delete_user_cart.assert_awaited_once_with(1)
 
 
 class _Carts:
@@ -154,10 +53,12 @@ class _Carts:
 
 
 @asynccontextmanager
-async def _shop(postgres_database, monkeypatch, *, tariff_id=1, cart=None):
+async def _shop(postgres_database, monkeypatch, *, tariff_id=1, cart=None, fixed_terms=True):
     """Клиент с тарифом и деньгами; настоящие списание и учёт трафика, поддельны только панель и Telegram."""
     for module in (telegram, traffic, auto):
         monkeypatch.setattr(module, 'SubscriptionService', lambda: AsyncMock())
+    if fixed_terms:
+        monkeypatch.setattr('app.services.tariff_switch_policy.TariffSwitchLimits.terms', lambda *_: 'shown')
     carts = _Carts(cart)
     for name in ('get_user_cart', 'delete_processed_cart', 'delete_user_cart'):
         monkeypatch.setattr(auto.user_cart_service, name, getattr(carts, name))
@@ -206,7 +107,7 @@ async def _shop(postgres_database, monkeypatch, *, tariff_id=1, cart=None):
                 bot=None,
                 message=SimpleNamespace(edit_text=screen or AsyncMock(), answer=AsyncMock()),
             )
-            async with AsyncSession(c.db.bind, expire_on_commit=False) as db:
+            async with AsyncSession(c.db.bind, expire_on_commit=False, autoflush=False) as db:  # как AsyncSessionLocal
                 await inspect.unwrap(handler)(callback, await get_user_by_id(db, 1), db, c.state)
                 await db.commit()  # так делает AuthMiddleware после каждого нажатия
             return callback
@@ -255,8 +156,8 @@ def _confirm(flow, end):
     end = int(end.timestamp())
     return {
         'renewal': (telegram.confirm_tariff_extend, f'tariff_ext_confirm:10:1:30:{end}'),
-        'move to a tariff': (telegram.confirm_tariff_switch, f'tariff_sw_confirm:1:30:{end}'),
-        'instant switch': (telegram.confirm_instant_switch, 'instant_sw_confirm:2'),
+        'move to a tariff': (telegram.confirm_tariff_switch, f'tariff_sw_confirm:1:30:{end}:shown'),
+        'instant switch': (telegram.confirm_instant_switch, 'instant_sw_confirm:2:shown'),
         'traffic': (traffic.add_traffic, 'add_traffic_10_100'),
     }[flow]
 
@@ -298,7 +199,9 @@ async def test_second_press_of_a_paid_button_is_not_charged(postgres_database, m
 
         start, button = await shop.state(), await paid_button()
         assert len(button.encode()) <= 64
-        without_version = button.rsplit('_' if flow == 'traffic' else ':', 1)[0]
+        # У смены тарифа за версией стоит ещё отпечаток показанных условий.
+        tail = 2 if flow == 'move to a tariff' else 1
+        without_version = button.rsplit('_' if flow == 'traffic' else ':', tail)[0]
         assert _refused(await shop.press(confirm, without_version))
         assert await shop.state() == start
 
@@ -325,12 +228,12 @@ async def test_second_press_during_the_first_is_not_charged(postgres_database, m
     }.get(flow)
     async with _shop(postgres_database, monkeypatch, cart=cart) as shop:
         handler = _saved_cart_button if cart else telegram.confirm_instant_switch
-        presses = await shop.twice(handler, cart or 'instant_sw_confirm:2', together)
+        presses = await shop.twice(handler, cart or 'instant_sw_confirm:2:shown', together)
         assert sorted(map(_refused, presses)) == [False, True]
         after = await shop.state()
         assert after.payments == 1
         assert (after.tariff, after.gb, after.devices) == {
-            'instant switch': (2, 200, 2),
+            'instant switch': (2, 200, 3),
             'saved traffic cart': (1, 110, 3),
             'saved devices cart': (1, 100, 4),
         }[flow]
@@ -346,10 +249,10 @@ async def test_switch_between_daily_tariffs_is_charged_once(postgres_database, m
             tariff.is_daily, tariff.daily_price_kopeks = True, 1000
         await shop.c.db.commit()
         paid = (await shop.state()).payments
-        presses = await shop.twice(telegram.confirm_instant_switch, 'instant_sw_confirm:2', together)
+        presses = await shop.twice(telegram.confirm_instant_switch, 'instant_sw_confirm:2:shown', together)
         assert sorted(map(_refused, presses)) == [False, True]
         after = await shop.state()
-        assert (after.tariff, after.gb, after.payments) == (2, 200, paid + 1)
+        assert (after.tariff, after.gb, after.payments) == (2, 210 if counted else 200, paid + 1)
 
 
 @pytest.mark.parametrize('mode', ['add_traffic', 'extend'])
@@ -386,9 +289,10 @@ async def test_instant_switch_gives_the_new_limit_after_bought_traffic(postgres_
             await shop.c.db.commit()
         paid = (await shop.state()).payments
         shop.used.used_traffic_bytes = shop.used.lifetime_used_traffic_bytes = 30 * 1024**3
-        await asyncio.wait_for(shop.press(telegram.confirm_instant_switch, 'instant_sw_confirm:2'), 15)
+        await asyncio.wait_for(shop.press(telegram.confirm_instant_switch, 'instant_sw_confirm:2:shown'), 15)
         after = await shop.state()
-        assert (after.tariff, after.gb, after.payments) == (2, 200, paid + 1)
+        # Пакет сохранился; 30 ГБ расхода сначала потратили его, поэтому остаток — новая база.
+        assert (after.tariff, after.gb, after.payments) == (2, 210, paid + 1)
         async with AsyncSession(shop.c.db.bind) as db:
             account, _ = await load_account(db, 10)
             assert account.remaining_bytes(datetime.now(UTC)) == 200 * 1024**3

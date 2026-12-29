@@ -81,7 +81,6 @@ async def test_selected_classic_devices_are_priced_and_preserved(
     custom_traffic=None,
     custom_enabled=False,
 ):
-    expected = base  # the tariff's own devices, whatever the old subscription had
     monkeypatch.setattr(settings, 'SALES_MODE', 'tariffs')
     monkeypatch.setattr(settings, 'MULTI_TARIFF_ENABLED', multi)
     monkeypatch.setattr(settings, 'MAX_DEVICES_LIMIT', global_max)
@@ -580,7 +579,7 @@ async def test_daily_insufficient_balance_cart_replays_selected_classic(postgres
 
     monkeypatch.setattr(SubscriptionService, 'get_api_client', client)
     async with postgres_session(postgres_database, list(Base.metadata.sorted_tables)) as db:
-        db.add(User(id=1, telegram_id=101, language='ru', status='active', balance_kopeks=50, remnawave_id=9002))
+        db.add(User(id=1, telegram_id=101, language='ru', status='active', balance_kopeks=150, remnawave_id=9002))
         db.add(
             Tariff(
                 id=1,
@@ -617,22 +616,22 @@ async def test_daily_insufficient_balance_cart_replays_selected_classic(postgres
         await telegram._proceed_with_selected_tariff(callback, user, db, state, 1)
         saved_cart.assert_awaited_once()
         cart = saved_cart.await_args.args[1]
-        assert cart['subscription_id'] == 10 and cart['device_limit'] == 1
-        assert cart['total_price'] == cart['daily_price_kopeks'] == 100
-        assert cart['missing_amount'] == 50
+        assert cart['subscription_id'] == 10 and cart['device_limit'] == 3
+        assert cart['total_price'] == cart['daily_price_kopeks'] == 300
+        assert cart['missing_amount'] == 150
         assert (await db.scalars(select(Transaction))).all() == []
-        assert user.balance_kopeks == 50
+        assert user.balance_kopeks == 150
         user.balance_kopeks = 10000
         await db.commit()
         assert await auto._auto_purchase_daily_tariff(db, user, cart)
         await db.refresh(user)
-        assert user.balance_kopeks == 9900
+        assert user.balance_kopeks == 9700
         selected = await db.get(Subscription, 10)
-        assert selected.tariff_id == 1 and selected.device_limit == 1 and selected.remnawave_id == 9001
+        assert selected.tariff_id == 1 and selected.device_limit == 3 and selected.remnawave_id == 9001
         assert (await db.get(Subscription, 20)).device_limit == 7
         transactions = (await db.scalars(select(Transaction))).all()
-        assert len(transactions) == 1 and transactions[0].amount_kopeks == -100
-        assert panel.patches[-1]['hwidDeviceLimit'] == 1
+        assert len(transactions) == 1 and transactions[0].amount_kopeks == -300
+        assert panel.patches[-1]['hwidDeviceLimit'] == 3
 
 
 @pytest.mark.parametrize('flow', ['telegram_daily', 'auto_daily'])

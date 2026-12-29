@@ -41,10 +41,7 @@ async def resume_addon_cart_from_button(
 
     if price > 0 and db_user.balance_kopeks < price:
         missing = price - db_user.balance_kopeks
-        text = texts.t(
-            'ADDON_CART_STILL_INSUFFICIENT',
-            ('❌ Все еще недостаточно средств\n\nТребуется: {required}\nУ вас: {balance}\nНе хватает: {missing}'),
-        ).format(
+        text = texts.t('ADDON_CART_STILL_INSUFFICIENT').format(
             required=texts.format_price(price, round_kopeks=False),
             balance=texts.format_price(db_user.balance_kopeks, round_kopeks=False),
             missing=texts.format_price(missing, round_kopeks=False),
@@ -61,7 +58,7 @@ async def resume_addon_cart_from_button(
     user_id = db_user.id
     succeeded = await resume_addon_cart(db, db_user, cart_data, bot=callback.bot)
     if succeeded:
-        await callback.answer(texts.t('ADDON_CART_COMPLETED', '✅ Готово!'))
+        await callback.answer(texts.t('ADDON_CART_COMPLETED'))
         return
 
     # Корзину уже забрало первое нажатие: оно и купит, звать повторить нельзя.
@@ -70,9 +67,6 @@ async def resume_addon_cart_from_button(
         return
 
     await callback.answer(
-        texts.t(
-            'ADDON_CART_FAILED',
-            '❌ Не удалось завершить покупку. Попробуйте ещё раз или напишите в поддержку.',
-        ),
+        texts.t('ADDON_CART_FAILED'),
         show_alert=True,
     )

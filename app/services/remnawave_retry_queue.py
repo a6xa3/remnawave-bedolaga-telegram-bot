@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
@@ -27,6 +28,22 @@ from app.database.models import Subscription, User
 
 logger = structlog.get_logger(__name__)
 PAID_RESET_RECOVERY_BUDGET_SECONDS = 20
+
+# Set by SubscriptionService when create/update_remnawave_user returns None on
+# purpose (nothing to deliver now), as opposed to None from a panel failure.
+# Cleared at the start of each such call and consumed by finish_paid_sync.
+_panel_sync_skip_reason: ContextVar[str | None] = ContextVar('panel_sync_skip_reason', default=None)
+
+
+def mark_panel_sync_skipped(reason: str | None) -> None:
+    """Record (or clear with None) that the current panel sync deliberately did nothing."""
+    _panel_sync_skip_reason.set(reason)
+
+
+def take_panel_sync_skip_reason() -> str | None:
+    reason = _panel_sync_skip_reason.get()
+    _panel_sync_skip_reason.set(None)
+    return reason
 
 
 @dataclass
@@ -65,6 +82,7 @@ class RemnaWaveRetryQueue:
         *,
         reset_traffic: bool = False,
         reset_reason: str | None = None,
+        reset_attempts: bool = False,
     ) -> None:
         # Deduplicate by subscription_id
         for item in self._queue:
@@ -73,7 +91,10 @@ class RemnaWaveRetryQueue:
                 if reset_traffic:
                     item.reset_traffic = True
                     item.reset_reason = reset_reason
-                item.attempts = 0
+                # Only a new paid change restarts the budget; repeat enqueues from
+                # webhooks/schedulers must not hide an outage from "Retry exhausted".
+                if reset_attempts:
+                    item.attempts = 0
                 return
         self._queue.append(
             RetryItem(
@@ -240,16 +261,32 @@ class RemnaWaveRetryQueue:
 remnawave_retry_queue = RemnaWaveRetryQueue()
 
 
+async def refresh_expired_rows(db) -> None:
+    """Откат экспирирует все строки сессии: перечитать их, пока вызывающий не прочёл устаревшую."""
+    for row in list(db):
+        if inspect(row).expired:
+            with suppress(InvalidRequestError):  # строку успели удалить параллельно
+                await db.refresh(row)
+
+
 async def finish_paid_sync(db, synced, subscription, user, *, reset_traffic=False, reset_reason=None) -> None:
     """После оплаты: отказ панели (сервис вернул None) не ошибка для клиента, изменение довезёт очередь.
 
     Отказ откатывает сессию (при успехе это бывает, если аккаунт в панели пересоздали), и строки устаревают
     у всех, кто их держит: у обработчика, у уведомлений, у платежа, с которого началась автопокупка.
     """
+    skip_reason = take_panel_sync_skip_reason()
     if synced is None:
         await db.rollback()
         await db.refresh(subscription)
         await db.refresh(user)
+    if synced is None and skip_reason is not None:
+        # The service chose not to deliver now (e.g. open grace without a panel
+        # account); retrying would only repeat the skip until "Retry exhausted".
+        logger.info(
+            'Panel sync deliberately skipped after paid change', subscription_id=subscription.id, reason=skip_reason
+        )
+    elif synced is None:
         panel_id = subscription.remnawave_id if settings.is_multi_tariff_enabled() else user.remnawave_id
         remnawave_retry_queue.enqueue(
             subscription_id=subscription.id,
@@ -257,8 +294,42 @@ async def finish_paid_sync(db, synced, subscription, user, *, reset_traffic=Fals
             action='update' if panel_id else 'create',
             reset_traffic=reset_traffic,
             reset_reason=reset_reason,
+            reset_attempts=True,
         )
-    for row in list(db):
-        if inspect(row).expired:
-            with suppress(InvalidRequestError):  # строку успели удалить параллельно
-                await db.refresh(row)
+    await refresh_expired_rows(db)
+
+
+async def deliver_paid_change(
+    service,
+    db,
+    subscription,
+    user,
+    *,
+    create: bool | None = None,
+    sync_squads: bool = True,
+    reset_traffic: bool = False,
+    reset_reason: str | None = None,
+    timeout: float | None = None,
+):
+    """Отправить в панель уже сохранённое и оплаченное изменение; сбой панели не долетает до клиента.
+
+    Звать только после commit. Сервис сообщает о неудаче и исключением, и ``None`` с откатом сессии:
+    в обоих случаях повтор забирает очередь, а строки сессии перечитываются. Возвращает ответ панели
+    или ``None``, если изменение доставит очередь.
+    """
+    synced = None
+    reset = {'reset_traffic': reset_traffic, 'reset_reason': reset_reason}
+    try:
+        async with asyncio.timeout(timeout):
+            if create is None:
+                from app.services.panel_sync import should_create_panel_account
+
+                create = await should_create_panel_account(db, subscription, user)
+            if create:
+                synced = await service.create_remnawave_user(db, subscription, **reset)
+            else:
+                synced = await service.update_remnawave_user(db, subscription, sync_squads=sync_squads, **reset)
+    except Exception as error:
+        logger.error('Panel did not accept a paid change; queued for retry', error=error)
+    await finish_paid_sync(db, synced, subscription, user, **reset)
+    return synced
