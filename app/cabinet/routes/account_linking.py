@@ -861,6 +861,7 @@ async def link_telegram(
 
 class LinkTelegramDeepLinkRequest(BaseModel):
     token: str = Field(..., min_length=16, max_length=128, description='Web auth deep link token')
+    poll_secret: str = Field(..., min_length=16, max_length=128, description='Secret issued with the token')
 
 
 @router.post('/link/telegram/deeplink', response_model=LinkCallbackResponse)
@@ -877,7 +878,7 @@ async def link_telegram_deeplink(
     this endpoint attaches that telegram_id to the JWT-authenticated account
     instead of issuing a new session. Used where the Login Widget is unreachable.
     """
-    from app.services.web_auth_service import consume_web_auth_token, poll_web_auth_token
+    from app.services.web_auth_service import consume_web_auth_token, poll_secret_matches, poll_web_auth_token
 
     client_ip = get_client_ip(raw_request)
     if await RateLimitCache.is_ip_rate_limited(
@@ -896,7 +897,8 @@ async def link_telegram_deeplink(
         )
 
     data = await poll_web_auth_token(request.token)
-    if data is None:
+    # As in poll_deep_link_token: only the browser that requested the link may use it.
+    if data is None or not poll_secret_matches(data, request.poll_secret):
         raise HTTPException(status_code=status.HTTP_410_GONE, detail='Token expired or not found')
     if data.get('status') == 'pending':
         raise HTTPException(status_code=status.HTTP_202_ACCEPTED, detail='Waiting for confirmation')

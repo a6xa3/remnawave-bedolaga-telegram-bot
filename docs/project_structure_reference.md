@@ -4215,6 +4215,9 @@
 - `tests/cabinet/test_link_server_complete_requires_initiator.py` — Python-модуль
   Классы: нет
   Функции: `linking` — Состояние привязки в общем фейковом Redis, провайдер и база — заглушки., `test_completion_in_another_browser_does_not_link_the_initiator`, `test_initiator_session_without_the_code_cannot_finish_the_link`, `test_initiator_with_the_code_from_the_browser_finishes_the_link`, `test_another_signed_in_user_cannot_finish_someone_elses_link`, `test_confirmation_is_single_use`, `test_confirmation_after_sessions_were_ended_is_refused`, `test_link_never_fills_in_an_admin_address`, `test_address_filled_in_by_a_link_hands_out_nothing_by_that_address`
+- `tests/cabinet/test_link_telegram_deeplink_secret.py` — Python-модуль
+  Классы: нет
+  Функции: `test_the_secret_of_another_browser_is_refused`
 - `tests/cabinet/test_linked_providers_forgets_email.py` — Python-модуль
   Классы: нет
   Функции: `test_google_row_names_the_email_that_unlinking_forgets`, `test_nothing_is_forgotten_once_a_password_exists`, `test_email_verified_elsewhere_is_not_tied_to_the_provider`
@@ -5005,6 +5008,9 @@
 - `tests/database/test_postgres_fixture_guard.py` — Python-модуль
   Классы: нет
   Функции: `test_missing_url_skips_by_default` — Окружение без PostgreSQL не должно ронять прогон., `test_missing_url_fails_when_postgres_is_required` — С поднятым флагом отсутствие базы — падение, а не пропуск., `test_requirement_flag_accepts_usual_spellings`, `test_requirement_flag_ignores_everything_else`, `test_blank_url_counts_as_absent` — Пустая переменная — это отсутствие базы, а не адрес из пробелов., `test_ci_workflow_runs_postgres_tests_for_real` — CI обязан поднимать базу и требовать, чтобы тесты на ней прошли.
+- `tests/database/test_production_fixes_postgres.py` — Python-модуль
+  Классы: нет
+  Функции: `test_old_subscription_pays_the_tariff_price`, `test_extra_devices_of_a_tariff_are_still_paid_and_kept`, `test_bot_purchase_clears_the_older_cart`, `test_new_payment_in_the_bot_gets_all_the_delivery_attempts`
 - `tests/database/test_promo_group_assignment_lock_release_postgres.py` — Python-модуль
   Классы: нет
   Функции: `test_notification_insert_after_promo_check_does_not_wait_for_webhook_close`, `test_deferred_transaction_does_not_commit_payment_or_run_promo_check`
