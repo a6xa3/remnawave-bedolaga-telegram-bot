@@ -2071,6 +2071,8 @@ async def _confirm_tariff_checkout(callback, state, db_user, db, tariff, period)
     if subscription is None or subscription.tariff_id != tariff_id:
         await callback.message.edit_text(texts.t('TARIFF_PURCHASE_ERROR'))
         return True
+    # The purchase is paid, so an older saved cart must not offer a second payment.
+    await user_cart_service.delete_user_cart(user_id)
     await db.refresh(tariff)
     await state.clear()
     # Keep the completed identity for old callback replay; a new selection clears it.
